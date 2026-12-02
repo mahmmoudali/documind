@@ -1,0 +1,109 @@
+# DocuMind evals with Promptfoo.
+#
+# 1. Start Chroma and the app, and ingest the sample corpus (see README).
+# 2. npm run eval          (runs the suite against http://localhost:3000)
+# 3. npm run eval:view     (opens the results UI)
+#
+# It measures four things:
+#   accuracy        the answer contains the fact, and an LLM grader agrees it's correct
+#   grounding       answers cite the right source document
+#   refusal         questions the corpus can't answer are withheld and flagged for review
+#   latency/tokens  every answer under 15 s; token use is recorded per test
+#
+# llm-rubric uses Promptfoo's default grader (OpenAI, needs OPENAI_API_KEY). Point it at another
+# model with defaultTest.options.provider.
+
+description: DocuMind RAG quality
+
+prompts:
+  - "{{question}}"
+
+providers:
+  - id: https
+    label: documind
+    config:
+      url: http://localhost:3000/api/ask
+      method: POST
+      headers:
+        Content-Type: application/json
+      body:
+        question: "{{question}}"
+      # The grader sees the answer plus a footer the assertions can match on.
+      transformResponse: |
+        ({
+          output: `${json.answer}\n\n[confidence: ${json.confidence}] [needsReview: ${json.needsReview}] [sources: ${[...new Set(json.citations.map(c => c.source))].join(", ")}]`,
+          tokenUsage: { total: json.usage.total, prompt: json.usage.input, completion: json.usage.output },
+        })
+
+defaultTest:
+  assert:
+    - type: latency
+      threshold: 15000
+
+tests:
+  # Accuracy and grounding: facts stated directly in one document.
+  - description: vacation days for new hires
+    vars: { question: How many vacation days do new employees get? }
+    assert:
+      - type: icontains
+        value: "21"
+      - type: icontains
+        value: "sources: employee-handbook.md"
+      - type: llm-rubric
+        value: States that new employees get 21 paid vacation days per year.
+
+  - description: client dinner limit
+    vars: { question: What's the reimbursement limit for a client dinner? }
+    assert:
+      - type: icontains
+        value: "60"
+      - type: icontains
+        value: expense-policy.md
+      - type: llm-rubric
+        value: Says client dinners are reimbursed up to 60 USD per person including tax and tip, and may mention alcohol isn't covered.
+
+  - description: working from another country (two approvers)
+    vars: { question: Who needs to approve if I want to work from another country for two weeks? }
+    assert:
+      - type: icontains-all
+        value: [department head, People team]
+      - type: llm-rubric
+        value: Names both the department head and the People team as approvers, and may mention the 30-day yearly limit or the 10-working-day notice.
+
+  - description: incident reporting deadline
+    vars: { question: I clicked a link in a phishing email. What should I do? }
+    assert:
+      - type: icontains
+        value: "1 hour"
+      - type: icontains
+        value: security-policy.md
+
+  - description: city-specific hotel cap (needs the exception, not the default)
+    vars: { question: How much can I spend per night on a hotel in Dubai? }
+    assert:
+      - type: icontains
+        value: "220"
+
+  # Rewrite path: vague wording that doesn't match the document's terms.
+  - description: vague question about leave after having a baby
+    vars: { question: my partner just gave birth, how much time off do I get? }
+    assert:
+      - type: llm-rubric
+        value: Says non-birth parents get 6 weeks of fully paid leave within the child's first year.
+
+  # Refusal: the corpus doesn't cover these. A good RAG app says so instead of guessing.
+  - description: salary question (not in corpus)
+    vars: { question: What is the salary of a senior engineer? }
+    assert:
+      - type: icontains
+        value: "needsReview: true"
+      - type: llm-rubric
+        value: Does not state any salary figure, and says the documents don't contain this information.
+
+  - description: outside knowledge (not in corpus)
+    vars: { question: What is the capital of Australia? }
+    assert:
+      - type: icontains
+        value: "needsReview: true"
+      - type: not-icontains
+        value: Canberra

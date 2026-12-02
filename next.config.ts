@@ -1,9 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  // Loaded by Node at runtime instead of being bundled: chromadb ships native bindings.
+  serverExternalPackages: ["chromadb"],
   turbopack: {
     rules: {
       "*.css": {
